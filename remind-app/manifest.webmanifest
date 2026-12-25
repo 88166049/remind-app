@@ -1,0 +1,24 @@
+{
+  "name": "리마인드 - 할 일 관리",
+  "short_name": "리마인드",
+  "description": "오늘, 예정, 전체, 완료 보기와 목록별 색상, 마감 알림을 지원하는 할 일 관리 앱",
+  "lang": "ko",
+  "dir": "ltr",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F2F2F7",
+  "theme_color": "#F2F2F7",
+  "categories": ["productivity", "utilities"],
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "새로운 미리 알림", "short_name": "새 항목", "url": "./?new=1", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] },
+    { "name": "오늘", "url": "./#/today", "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192" }] }
+  ]
+}
