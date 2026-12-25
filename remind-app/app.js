@@ -108,33 +108,41 @@ function nextDate(s, r) {
 function defaultState() {
   return {
     version: 1,
-    lists: [{ id: uid(), name: '미리 알림', color: '#3434FF' }, { id: uid() + 'w', name: '업무', color: '#FF9500' }],
+    lists: [{ id: uid(), name: '미리 알림', color: '#3434FF', createdAt: 1 }, { id: uid() + 'w', name: '업무', color: '#FF9500', createdAt: 2 }],
     items: [],
     settings: { defaultTime: '09:00', defaultListId: null, showCompleted: false, notifBannerDismissed: false, installBannerDismissed: false },
   };
 }
+// 저장소·백업 파일·다른 기기에서 온 데이터를 안전한 형태로 정리
+const cleanText = v => String(v || '').replace(/\u0000|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+const normList = (l, order) => ({
+  id: String(l.id), name: cleanText(l.name) || '목록', color: isColor(l.color) ? l.color : '#3434FF',
+  createdAt: Number(l.createdAt) || order || 0, // 예전 데이터에는 없으므로 놓여 있던 순서를 사용
+});
+const normItem = i => {
+  const due = /^\d{4}-\d{2}-\d{2}$/.test(i.due) ? i.due : null;
+  return {
+    id: String(i.id), listId: String(i.listId || ''),
+    title: cleanText(i.title), notes: cleanText(i.notes),
+    due, time: due && /^\d{2}:\d{2}$/.test(i.time) ? i.time : null,
+    repeat: due && REPEATS[i.repeat] ? i.repeat : 'none',
+    priority: [0, 1, 2, 3].includes(i.priority) ? i.priority : 0,
+    completed: !!i.completed, completedAt: Number(i.completedAt) || null,
+    createdAt: Number(i.createdAt) || Date.now(),
+    notifiedFor: typeof i.notifiedFor === 'string' ? i.notifiedFor : null,
+  };
+};
 function normalize(s) {
   const d = defaultState();
   if (!s || typeof s !== 'object') return d;
   const lists = (Array.isArray(s.lists) ? s.lists : [])
     .filter(l => l && l.id)
-    .map(l => ({ id: String(l.id), name: String(l.name || '목록'), color: isColor(l.color) ? l.color : '#3434FF' }));
+    .map((l, n) => normList(l, n + 1));
   const out = { version: 1, lists: lists.length ? lists : d.lists, items: [], settings: Object.assign({}, d.settings, s.settings || {}) };
   if (!/^\d{2}:\d{2}$/.test(out.settings.defaultTime)) out.settings.defaultTime = '09:00';
   const ids = new Set(out.lists.map(l => l.id));
-  out.items = (Array.isArray(s.items) ? s.items : []).filter(i => i && i.id).map(i => {
-    const due = /^\d{4}-\d{2}-\d{2}$/.test(i.due) ? i.due : null;
-    return {
-      id: String(i.id), listId: ids.has(i.listId) ? i.listId : out.lists[0].id,
-      title: String(i.title || ''), notes: String(i.notes || ''),
-      due, time: due && /^\d{2}:\d{2}$/.test(i.time) ? i.time : null,
-      repeat: due && REPEATS[i.repeat] ? i.repeat : 'none',
-      priority: [0, 1, 2, 3].includes(i.priority) ? i.priority : 0,
-      completed: !!i.completed, completedAt: Number(i.completedAt) || null,
-      createdAt: Number(i.createdAt) || Date.now(),
-      notifiedFor: typeof i.notifiedFor === 'string' ? i.notifiedFor : null,
-    };
-  });
+  out.items = (Array.isArray(s.items) ? s.items : []).filter(i => i && i.id).map(normItem);
+  out.items.forEach(i => { if (!ids.has(i.listId)) i.listId = out.lists[0].id; });
   return out;
 }
 function load() {
@@ -143,17 +151,71 @@ function load() {
 }
 let state = load();
 let saveFailed = false;
-if (LS && !LS.getItem(STORE_KEY)) { try { LS.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { /* 무시 */ } }
 function persist() {
   if (!LS) return;
-  try { LS.setItem(STORE_KEY, JSON.stringify(state)); saveFailed = false; }
-  catch (e) { if (!saveFailed) toast('기기에 저장하지 못했습니다. 저장 공간을 확인해 주세요.'); saveFailed = true; }
+  if (sync.commit()) saveFailed = false;
+  else { if (!saveFailed) toast('기기에 저장하지 못했습니다. 저장 공간을 확인해 주세요.'); saveFailed = true; }
 }
 function save() { persist(); writeSnapshot(); scheduleCheck(); }
 
 const getList = id => state.lists.find(l => l.id === id);
 const getItem = id => state.items.find(i => i.id === id);
 const defaultListId = () => (getList(state.settings.defaultListId) ? state.settings.defaultListId : state.lists[0].id);
+
+// ---------------- 기기 연동 ----------------
+const sync = window.createRemindSync({
+  LS, stateKey: STORE_KEY, config: window.REMIND_SYNC,
+  getState: () => state,
+  norm: (kind, o) => (kind === 'list' ? normList(o) : normItem(o)),
+  apply: applyChanges,
+  onChange: () => { writeSnapshot(); scheduleCheck(); if (!swipe) render(); },
+  onStatus: () => updateSyncUI(),
+});
+// 다른 기기나 다른 탭에서 바뀐 내용을 반영. 편집 중인 화면이 같은 객체를 쓰고 있으므로 객체는 바꾸지 않고 내용만 갱신
+function applyChanges(changes, { firstLink, remoteLists, settings, notifiedFrom }) {
+  if (settings) state.settings = { ...state.settings, ...settings };
+  for (const c of changes) {
+    const arr = c.kind === 'list' ? state.lists : state.items;
+    const idx = arr.findIndex(o => o.id === c.id);
+    if (c.deleted) {
+      if (idx >= 0) arr.splice(idx, 1);
+    } else {
+      const next = c.kind === 'list' ? normList(c.data) : normItem(c.data);
+      if (c.kind === 'item') {
+        // 알림 표시 여부는 기기마다 따로 관리
+        next.notifiedFor = idx >= 0 ? arr[idx].notifiedFor : null;
+        const k = alertKey(next);
+        if (firstLink && k && dueTs(next) <= Date.now()) next.notifiedFor = k; // 처음 연결할 때 지난 알림이 한꺼번에 뜨지 않게 함
+      }
+      if (idx >= 0) Object.assign(arr[idx], next); else arr.push(next);
+    }
+    if (c.kind === 'item' && (c.deleted || c.data.completed)) closeNotification(c.id);
+  }
+  if (firstLink && remoteLists.size) mergeLocalLists(remoteLists);
+  if (notifiedFrom) {
+    const done = new Map(notifiedFrom.map(i => [i.id, i.notifiedFor]));
+    state.items.forEach(i => { const k = alertKey(i); if (k && done.get(i.id) === k) i.notifiedFor = k; });
+  }
+  if (!state.lists.length) state.lists.push(normList({ id: 'default', name: '미리 알림', createdAt: 1 }));
+  state.lists.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  // 한 기기에서 목록을 지우는 동안 다른 기기에서 고친 항목은 버리지 않고 첫 목록으로 옮김
+  const ids = new Set(state.lists.map(l => l.id));
+  state.items.forEach(i => { if (!ids.has(i.listId)) i.listId = state.lists[0].id; });
+}
+// 기기마다 따로 만들어진 같은 이름의 목록('미리 알림', '업무' 등)을 하나로 합침
+function mergeLocalLists(remoteLists) {
+  const remote = state.lists.filter(l => remoteLists.has(l.id));
+  for (const l of state.lists.filter(x => !remoteLists.has(x.id))) {
+    const same = remote.find(r => r.name === l.name);
+    const unused = l.createdAt <= 2 && ['미리 알림', '업무'].includes(l.name) && !state.items.some(i => i.listId === l.id);
+    if (!remote.length || (!same && !unused)) continue;
+    if (same) {
+      state.items.forEach(i => { if (i.listId === l.id) i.listId = same.id; });
+      if (state.settings.defaultListId === l.id) state.settings.defaultListId = same.id;
+    }
+    state.lists.splice(state.lists.indexOf(l), 1);
+  }
+}
 
 // ---------------- 완료 처리 ----------------
 const lingering = new Set(); const lingerTimers = {};
@@ -164,7 +226,9 @@ function linger(id) {
 // 반복 항목이면 완료 기록을 남기고 다음 날짜로 넘김. 반환값: 다음 날짜 안내 문구
 function completeItem(it) {
   if (it.repeat !== 'none' && it.due) {
-    state.items.push({ ...it, id: uid(), completed: true, completedAt: Date.now(), repeat: 'none' });
+    // 두 기기에서 같은 회차를 완료해도 기록이 하나만 남도록 회차별로 정해진 id 사용
+    const doneId = `${it.id}_${it.due}`;
+    state.items.push({ ...it, id: getItem(doneId) ? uid() : doneId, completed: true, completedAt: Date.now(), repeat: 'none' });
     it.due = nextDate(it.due, it.repeat);
     it.notifiedFor = null;
     return `다음 반복: ${fmtDue(it)}`;
@@ -188,7 +252,7 @@ function deleteItem(id) {
   const idx = state.items.findIndex(i => i.id === id); if (idx < 0) return;
   const [it] = state.items.splice(idx, 1);
   save(); render(); closeNotification(id);
-  toast('미리 알림을 삭제했습니다', '실행 취소', () => { state.items.splice(Math.min(idx, state.items.length), 0, it); save(); render(); });
+  toast('미리 알림을 삭제했습니다', '실행 취소', () => { if (getItem(it.id)) return; state.items.splice(Math.min(idx, state.items.length), 0, it); save(); render(); });
 }
 
 // ---------------- 라우팅 ----------------
@@ -504,7 +568,7 @@ function openItemSheet(id, defaults = {}) {
     });
     const k = alertKey(it);
     it.notifiedFor = k && dueTs(it) <= Date.now() ? k : null; // 이미 지난 시각이면 즉시 알림을 띄우지 않음
-    if (!existing) state.items.push(it);
+    if (!getItem(it.id)) state.items.push(it); // 새 항목이거나, 편집하는 동안 다른 기기에서 삭제된 항목
     save(); render();
     closeSheet();
     if (it.due && notifPerm() === 'default') requestNotif();
@@ -556,7 +620,8 @@ function openListSheet(id) {
   const doSave = () => {
     const name = $('#l-name').value.trim();
     if (!name) { toast('목록 이름을 입력해 주세요'); $('#l-name').focus(); return; }
-    if (l) Object.assign(l, { name, color: d.color }); else state.lists.push({ id: uid(), name, color: d.color });
+    if (l) Object.assign(l, { name, color: d.color });
+    if (!l || !getList(l.id)) state.lists.push(l || { id: uid(), name, color: d.color, createdAt: Date.now() });
     save(); render(); closeSheet();
   };
   openSheet(html, {
@@ -598,13 +663,52 @@ function settingsBody() {
     ${isStandalone() ? `<div class="frow"><div class="frow-label">설치된 앱으로 실행 중입니다</div></div>` : `<button class="action-row" data-sact="install">${icon('download')}홈 화면에 앱 설치</button>`}
   </div>${isStandalone() ? '' : `<p class="set-note">설치 버튼이 동작하지 않으면 Chrome 오른쪽 위 ⋮ 메뉴에서 '앱 설치' 또는 '홈 화면에 추가'를 선택해 주세요. 삼성 인터넷은 하단 메뉴 → '현재 페이지 추가' → '홈 화면'입니다.</p>`}</div>
 
+  <div><div class="g-label">기기 연동</div><div class="group" id="sync-group">${syncGroup()}</div>
+  <p class="set-note">${syncNote()}</p></div>
+
   <div><div class="g-label">데이터</div><div class="group">
     <button class="action-row" data-sact="export">백업 파일 내보내기 (JSON)</button>
     <button class="action-row" data-sact="import">백업 파일 가져오기</button>
+    ${sync.backup() ? '<button class="action-row" data-sact="export-before">연동 직전 데이터 내보내기 (JSON)</button>' : ''}
     <button class="action-row" data-sact="ics-all">예정된 항목 전체를 캘린더 파일로 저장 (.ics)</button>
-  </div><p class="set-note">모든 데이터는 이 기기의 브라우저 저장소에만 보관되며 서버로 전송되지 않습니다. 앱 데이터 삭제나 브라우저 데이터 삭제 시 함께 지워지므로 가끔 백업해 주세요. <span id="s-persist"></span></p>
+  </div><p class="set-note">${sync.info().email ? '데이터는 이 기기와 연동 서버(Supabase)에 함께 보관됩니다.' : '모든 데이터는 이 기기의 브라우저 저장소에만 보관되며 서버로 전송되지 않습니다.'} 앱 데이터 삭제나 브라우저 데이터 삭제 시 함께 지워지므로 가끔 백업해 주세요. <span id="s-persist"></span></p>
   <input type="file" id="s-file" accept="application/json,.json" hidden></div>
-  <p class="set-note center">리마인드 v1.0</p>`;
+  <p class="set-note center">리마인드 v1.1</p>`;
+}
+function syncGroup() {
+  const s = sync.info();
+  if (s.secretKey) return `<div class="frow"><div class="frow-label red">비밀 키가 설정되어 있어 연동을 껐습니다</div></div>`;
+  if (!s.configured) return `<div class="frow"><div class="frow-label">연동이 설정되지 않았습니다</div></div>`;
+  if (!s.email) return `
+    <form id="sync-form"><input id="sync-email" class="f-line" type="email" placeholder="이메일" autocomplete="username" required aria-label="이메일"><input id="sync-pw" class="f-line" type="password" placeholder="비밀번호" autocomplete="current-password" required aria-label="비밀번호">
+    <button class="action-row" id="sync-submit">로그인하고 연동 시작</button></form>`;
+  return `
+    <div class="frow"><div class="frow-label">${esc(s.email)}<div class="frow-sub" id="sync-status">${esc(syncStatusText(s))}</div></div></div>
+    <button class="action-row" data-sact="sync-now">지금 동기화</button>
+    <button class="action-row danger" data-sact="sync-out">로그아웃</button>`;
+}
+function syncStatusText(s) {
+  if (s.state === 'syncing' && (!s.lastAt || s.pending)) return '동기화 중';
+  const wait = s.pending ? ` · 보낼 변경 ${s.pending}개` : '';
+  if (s.message) return s.message + wait;
+  return s.lastAt ? `마지막 동기화 ${fmtTime(hm(new Date(s.lastAt)))}${wait}` : `아직 동기화하지 않았습니다${wait}`;
+}
+function syncNote() {
+  const s = sync.info();
+  if (s.secretKey) return 'sync-config.js에 비밀 키(sb_secret_ 또는 service_role)가 들어 있습니다. 대시보드에서 그 키를 즉시 교체하고, 공개용 키(sb_publishable_)로 바꿔 주세요.';
+  if (!s.configured) return 'PC와 휴대폰에서 같은 할 일을 보려면 README의 \'PC와 휴대폰 연동하기\'에 따라 sync-config.js를 설정해 주세요.';
+  if (!s.email) return '두 기기에서 같은 계정으로 로그인하면 할 일이 자동으로 맞춰집니다. 이 기기에 있던 할 일은 지워지지 않고 합쳐집니다.';
+  return '인터넷이 없을 때 바꾼 내용은 기기에 저장했다가 연결되면 맞춥니다. 같은 항목을 양쪽에서 고치면 나중에 고친 내용이 남습니다. 알림 설정과 기본 목록은 기기마다 따로 저장됩니다.';
+}
+let refreshSettings = null, syncState = '';
+function updateSyncUI() {
+  const s = sync.info();
+  if (s.state === 'expired' && syncState !== 'expired') toast('연동 로그인이 만료되었습니다. 설정에서 다시 로그인해 주세요');
+  syncState = s.state;
+  if (!refreshSettings || !document.getElementById('sync-group')) return;
+  // 로그인 여부가 바뀌었을 때만 다시 그려, 입력 중인 내용이 지워지지 않게 함
+  if (!!document.getElementById('sync-form') === !!s.email) { refreshSettings(); return; }
+  const el = document.getElementById('sync-status'); if (el) el.textContent = syncStatusText(s);
 }
 function openSettings() {
   const html = `<div class="sheet-head"><span></span><div class="sheet-title">설정</div><button class="text-btn strong" data-sact="close">완료</button></div><div class="sheet-body" id="s-body">${settingsBody()}</div>`;
@@ -624,10 +728,22 @@ function openSettings() {
       try {
         const data = JSON.parse(await f.text());
         if (!data || !Array.isArray(data.lists) || !Array.isArray(data.items)) throw new Error('형식 오류');
-        if (!confirm(`백업 파일의 목록 ${data.lists.length}개, 미리 알림 ${data.items.length}개로 현재 데이터를 바꿀까요?`)) return;
+        if (!confirm(`백업 파일의 목록 ${data.lists.length}개, 미리 알림 ${data.items.length}개로 현재 데이터를 바꿀까요?${sync.info().email ? ' 연동된 다른 기기의 데이터도 함께 바뀝니다.' : ''}`)) return;
         state = normalize(data); save(); render(); refresh(); toast('백업을 가져왔습니다');
       } catch (err) { toast('올바른 백업 파일이 아닙니다'); }
       e.target.value = '';
+    });
+    const form = el.querySelector('#sync-form');
+    if (form) form.addEventListener('submit', async e => {
+      e.preventDefault();
+      const btn = form.querySelector('#sync-submit'); btn.disabled = true; btn.textContent = '로그인 중';
+      try {
+        const ok = await sync.signIn(form.querySelector('#sync-email').value.trim(), form.querySelector('#sync-pw').value,
+          () => confirm('이전에 연동한 계정과 다른 계정입니다. 이 기기의 할 일을 새 계정에 합칠까요?'));
+        const s = sync.info();
+        if (ok) toast(s.message || '연동을 시작했습니다');
+      } catch (err) { toast(err.message); }
+      btn.disabled = false; btn.textContent = '로그인하고 연동 시작';
     });
     if (navigator.storage && navigator.storage.persisted) {
       navigator.storage.persisted().then(ok => { const s = el.querySelector('#s-persist'); if (s) s.textContent = ok ? '(영구 저장소로 보호됨)' : ''; }).catch(() => {});
@@ -639,13 +755,16 @@ function openSettings() {
     'notif-test': () => showNotification('테스트 알림', { body: '알림이 정상적으로 동작합니다.', tag: 'remind-test' }).then(ok => { if (!ok) toast('알림을 표시하지 못했습니다'); }),
     install: () => doInstall(),
     export: () => download(`리마인드-백업-${today()}.json`, JSON.stringify(state, null, 2), 'application/json'),
+    'export-before': () => download(`리마인드-연동전-백업-${today()}.json`, sync.backup(), 'application/json'),
     import: () => el.querySelector('#s-file').click(),
+    'sync-now': () => sync.syncNow(),
+    'sync-out': () => { if (confirm('이 기기에서 로그아웃할까요? 할 일은 이 기기에 그대로 남고, 다시 로그인할 때까지 연동만 멈춥니다.')) sync.signOut(); },
     'ics-all': () => {
       const its = state.items.filter(i => !i.completed && i.due);
       if (!its.length) { toast('날짜가 지정된 미리 알림이 없습니다'); return; }
       download(`리마인드-일정-${today()}.ics`, icsCalendar(its), 'text/calendar;charset=utf-8');
     },
-  }, e => { el = e; bind(); });
+  }, e => { el = e; refreshSettings = refresh; bind(); });
 }
 
 // ---------------- 캘린더 연동 ----------------
@@ -816,6 +935,7 @@ function toast(msg, actionLabel, action) {
 }
 
 // ---------------- 시작 ----------------
+sync.start();
 if (SWC) {
   SWC.register('sw.js').then(() => registerPeriodic()).catch(() => {});
   SWC.addEventListener('message', e => {

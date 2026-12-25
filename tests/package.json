@@ -1,0 +1,11 @@
+{
+  "name": "remind-sync-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test sync.test.js"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
+    "playwright": "^1.63.0"
+  }
+}

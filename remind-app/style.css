@@ -195,6 +195,10 @@ select { border: 0; background: none; color: var(--sub); font-size: 16px; text-a
 .pick { display: flex; align-items: center; gap: 6px; padding: 7px 13px; border-radius: 999px; background: var(--fill); font-size: 15px; border: 2px solid transparent; }
 .pick.on { border-color: var(--c); background: color-mix(in srgb, var(--c) 16%, transparent); font-weight: 600; }
 
+.f-line { display: block; width: 100%; border: 0; background: none; padding: 13px 16px; font-size: 17px; outline: none; border-bottom: .5px solid var(--sep); }
+.frow-label.red { color: var(--red); }
+.frow-label { overflow-wrap: anywhere; }
+.action-row:disabled { opacity: .5; }
 .action-row { display: flex; align-items: center; gap: 12px; width: 100%; padding: 14px 16px; text-align: left; color: var(--accent); }
 .action-row.danger { color: var(--red); }
 .action-row:active { background: var(--fill); }

@@ -1,8 +1,8 @@
 /* 리마인드 서비스 워커: 오프라인 캐시 + 알림 처리 */
 const SHELL_PREFIX = 'remind-shell-';
-const VERSION = SHELL_PREFIX + 'v1.0.1';
+const VERSION = SHELL_PREFIX + 'v1.1.0';
 const DATA_CACHE = 'remind-data';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest',
+const SHELL = ['./', 'index.html', 'style.css', 'sync-config.js', 'sync.js', 'app.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png', 'icons/badge-96.png'];
 const scoped = p => new URL(p, self.registration.scope).href;
 
